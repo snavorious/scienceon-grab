@@ -81,7 +81,7 @@ VERSION = "20261203.01"
 USER_AGENT = scienceoncore.UA
 OPERATOR = "Archive Team"
 TRACKER_ID = "scienceon"
-TRACKER_HOST = "legacy-api.arpa.li"
+TRACKER_HOST = "v1.api.tracker.archiveteam.org"
 MULTI_ITEM_SIZE = 30
 
 DELAY = float(os.environ.get("SCIENCEON_DELAY", "1.0"))
