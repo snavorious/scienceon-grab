@@ -100,7 +100,7 @@ BASE = "https://scienceon.kisti.re.kr"
 _INTERNAL_DOMAINS = ("kisti.re.kr",)
 _OUTLINK_RE = re.compile(r'https?://[^\s<>"\')\]]+')
 UA = ("Mozilla/5.0 (compatible; scienceon-grab/1.0; "
-     "+https://github.com/kanuvutiq/scienceon-grab)")
+     "+https://github.com/snavorious/scienceon-grab)")
 
 ARTICLE_URL_FMT = BASE + "/srch/selectPORSrchArticle.do?cn=%s"
 CITATION_META_RE = re.compile(
