@@ -26,17 +26,25 @@ local discovered_outlinks = {}
 local discovered_items = {}
 local bad_items = {}
 local ids = {}
-local context = {}
+local context = { ["viewers"] = {}, ["pdfs"] = {} }
+local url_item = {}
+local aborted_items = {}
+local url_tries = {}
 
 abort_item = function(item)
-  abortgrab = true
   if not item then
     item = item_name
   end
-  if item and not bad_items[item] then
-    io.stdout:write("Aborting item " .. item .. ".\n")
-    io.stdout:flush()
-    bad_items[item] = true
+  if item then
+    aborted_items[item] = true
+    if item == item_name then
+      abortgrab = true
+    end
+    if not bad_items[item] then
+      io.stdout:write("Aborting item " .. item .. ".\n")
+      io.stdout:flush()
+      bad_items[item] = true
+    end
   end
 end
 
@@ -103,7 +111,18 @@ find_item = function(url)
 end
 
 set_item = function(url)
-  if ids[url] then
+  if url_item[url] then
+    local owner = url_item[url]
+    if owner ~= item_name then
+      item_name = owner
+      item_key = owner
+      local t, v = string.match(owner, "^([^:]+):(.+)$")
+      if t and v then
+        item_type = t
+        item_value = v
+      end
+      abortgrab = (aborted_items[owner] == true)
+    end
     return nil
   end
   if item_name and not item_map[url] and string.sub(url, 1, 12) ~= "item-name://" then
@@ -112,15 +131,15 @@ set_item = function(url)
   local found = find_item(url)
   if found then
     local new_key = found["type"] .. ":" .. found["value"]
-    if new_key ~= item_key then
-      ids = {}
-      context = { ["viewers"] = {}, ["pdfs"] = {} }
+    local new_name = found["raw"] or new_key
+    url_item[url] = new_name
+    ids[url] = true
+    if new_name ~= item_name then
       item_key = new_key
       item_type = found["type"]
       item_value = found["value"]
-      item_name = found["raw"] or new_key
-      ids[url] = true
-      abortgrab = false
+      item_name = new_name
+      abortgrab = (aborted_items[new_name] == true)
       tries = 0
       retry_url = false
       io.stdout:write("Archiving item " .. item_name .. "\n")
@@ -163,7 +182,8 @@ end
 wget.callbacks.get_urls = function(file, url, is_css, iri)
   local urls = {}
   downloaded[url] = true
-  if abortgrab then
+  local owner = url_item[url] or item_name
+  if owner and aborted_items[owner] then
     return {}
   end
 
@@ -186,7 +206,8 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
           local viewer_url = urlparse.absolute(url, html_entities.decode(content))
           viewer_url = percent_encode_url(viewer_url)
           if not processed(viewer_url) then
-            context["viewers"][viewer_url] = true
+            context["viewers"][viewer_url] = owner or true
+            url_item[viewer_url] = owner
             ids[viewer_url] = true
             addedtolist[viewer_url] = true
             table.insert(urls, { url = viewer_url })
@@ -208,7 +229,8 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
       local pdf_url = urlparse.absolute(url, html_entities.decode(docurl))
       pdf_url = percent_encode_url(pdf_url)
       if not processed(pdf_url) then
-        context["pdfs"][pdf_url] = true
+        context["pdfs"][pdf_url] = owner or true
+        url_item[pdf_url] = owner
         ids[pdf_url] = true
         addedtolist[pdf_url] = true
         table.insert(urls, {
@@ -225,20 +247,21 @@ end
 wget.callbacks.write_to_warc = function(url, http_stat)
   status_code = http_stat["statcode"]
   set_item(url["url"])
+  local owner = url_item[url["url"]] or item_name
 
   url_count = url_count + 1
   io.stdout:write(url_count .. "=" .. status_code .. " " .. url["url"] .. " \n")
   io.stdout:flush()
   logged_response = true
 
-  if not item_name then
+  if not owner then
     abort_item()
     return false
   end
-  if abortgrab then
+  if aborted_items[owner] then
     return false
   end
-  if http_stat["res"] < 0 then
+  if (http_stat["res"] or 0) < 0 then
     retry_url = true
     return false
   end
@@ -257,49 +280,57 @@ wget.callbacks.write_to_warc = function(url, http_stat)
 
   retry_url = false
   tries = 0
+  url_tries[url["url"]] = 0
   return true
 end
 
 wget.callbacks.httploop_result = function(url, err, http_stat)
   status_code = http_stat["statcode"]
+  local url_str = url["url"]
   if killgrab then
     return wget.actions.ABORT
   end
-  if string.sub(url["url"], 1, 12) == "item-name://" then
-    set_item(url["url"])
+  if string.sub(url_str, 1, 12) == "item-name://" then
+    set_item(url_str)
     return wget.actions.EXIT
   end
-  set_item(url["url"])
+  set_item(url_str)
+  local owner = url_item[url_str] or item_name
 
   if not logged_response then
     url_count = url_count + 1
-    io.stdout:write(url_count .. "=" .. status_code .. " " .. url["url"] .. " \n")
+    io.stdout:write(url_count .. "=" .. status_code .. " " .. url_str .. " \n")
     io.stdout:flush()
     retry_url = true
   end
   logged_response = false
 
-  if abortgrab then
-    abort_item()
+  if owner and aborted_items[owner] then
+    abort_item(owner)
     return wget.actions.EXIT
   end
 
-  if status_code == 0 or http_stat["res"] < 0 or retry_url then
-    tries = tries + 1
-    if tries > 5 then
+  if status_code == 0 or (http_stat["res"] or 0) < 0 or retry_url then
+    retry_url = false
+    local t = (url_tries[url_str] or 0) + 1
+    url_tries[url_str] = t
+    tries = t
+    if t > 5 then
+      url_tries[url_str] = 0
       tries = 0
-      abort_item()
+      abort_item(owner)
       return wget.actions.EXIT
     end
     local sleep_time = math.max(2, math.random(
-      math.floor(math.pow(2, tries - 0.5)),
-      math.floor(math.pow(2, tries))
+      math.floor(math.pow(2, t - 0.5)),
+      math.floor(math.pow(2, t))
     ))
     os.execute("sleep " .. sleep_time)
     return wget.actions.CONTINUE
   end
 
-  downloaded[url["url"]] = true
+  downloaded[url_str] = true
+  url_tries[url_str] = 0
   tries = 0
   return wget.actions.NOTHING
 end
@@ -335,9 +366,6 @@ end
 wget.callbacks.before_exit = function(exit_status, exit_status_string)
   if killgrab then
     return wget.exits.IO_FAIL
-  end
-  if abortgrab then
-    abort_item()
   end
   return exit_status
 end
