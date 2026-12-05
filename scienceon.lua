@@ -85,8 +85,11 @@ local function extract_outlinks(text)
 end
 
 find_item = function(url)
-  if item_map[url] then
-    local mapped = item_map[url]
+  local mapped = item_map[url]
+  if not mapped and string.sub(url, 1, 12) == "item-name://" then
+    mapped = string.sub(url, 13)
+  end
+  if mapped then
     local t, v = string.match(mapped, "^([^:]+):(.+)$")
     if t and v then
       return { ["type"] = t, ["value"] = v, ["raw"] = mapped }
@@ -101,6 +104,9 @@ end
 
 set_item = function(url)
   if ids[url] then
+    return nil
+  end
+  if item_name and not item_map[url] and string.sub(url, 1, 12) ~= "item-name://" then
     return nil
   end
   local found = find_item(url)
@@ -168,21 +174,28 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
   if string.match(url, "selectPORSrchArticle%.do") then
     local html = read_file(file)
     local has_title = false
-    for name, content in string.gmatch(html, '<meta name="citation_([a-z_]+)"%s+content="([^"]*)"') do
-      if name == "title" and content ~= "" then
-        has_title = true
-      elseif name == "keywords" then
-        extract_outlinks(html_entities.decode(content))
-      elseif name == "pdf_url" and content ~= "" then
-        local viewer_url = urlparse.absolute(url, html_entities.decode(content))
-        viewer_url = percent_encode_url(viewer_url)
-        if not processed(viewer_url) then
-          context["viewers"][viewer_url] = true
-          ids[viewer_url] = true
-          addedtolist[viewer_url] = true
-          table.insert(urls, { url = viewer_url })
+    for meta_tag in string.gmatch(html, "<meta%s+([^>]+)>") do
+      local name = string.match(meta_tag, 'name="citation_([a-z_]+)"')
+      local content = string.match(meta_tag, 'content="([^"]*)"')
+      if name and content then
+        if name == "title" and content ~= "" then
+          has_title = true
+        elseif name == "keywords" or name == "abstract" then
+          extract_outlinks(html_entities.decode(content))
+        elseif name == "pdf_url" and content ~= "" then
+          local viewer_url = urlparse.absolute(url, html_entities.decode(content))
+          viewer_url = percent_encode_url(viewer_url)
+          if not processed(viewer_url) then
+            context["viewers"][viewer_url] = true
+            ids[viewer_url] = true
+            addedtolist[viewer_url] = true
+            table.insert(urls, { url = viewer_url })
+          end
         end
       end
+    end
+    for abs_blk in string.gmatch(html, '<p class="abstract[^"]*">(.-)</p>') do
+      extract_outlinks(html_entities.decode(abs_blk))
     end
     if not has_title then
       return {}
@@ -190,6 +203,7 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
   elseif (context["viewers"] and context["viewers"][url]) or string.match(url, "/commons/util/originalView%.do") then
     local html = read_file(file)
     local docurl = string.match(html, "var%s+docurl%s*=%s*'([^']+)'")
+                or string.match(html, 'var%s+docurl%s*=%s*"([^"]+)"')
     if docurl and docurl ~= "" then
       local pdf_url = urlparse.absolute(url, html_entities.decode(docurl))
       pdf_url = percent_encode_url(pdf_url)
@@ -218,7 +232,8 @@ wget.callbacks.write_to_warc = function(url, http_stat)
   logged_response = true
 
   if not item_name then
-    error("No item name found.")
+    abort_item()
+    return false
   end
   if abortgrab then
     return false
@@ -247,6 +262,13 @@ end
 
 wget.callbacks.httploop_result = function(url, err, http_stat)
   status_code = http_stat["statcode"]
+  if killgrab then
+    return wget.actions.ABORT
+  end
+  if string.sub(url["url"], 1, 12) == "item-name://" then
+    set_item(url["url"])
+    return wget.actions.EXIT
+  end
   set_item(url["url"])
 
   if not logged_response then
@@ -257,9 +279,6 @@ wget.callbacks.httploop_result = function(url, err, http_stat)
   end
   logged_response = false
 
-  if killgrab then
-    return wget.actions.ABORT
-  end
   if abortgrab then
     abort_item()
     return wget.actions.EXIT
